@@ -200,3 +200,7 @@ doc-share/
 ├── README.md            # 中文说明（默认）
 └── README.en.md         # English
 ```
+
+## 许可证
+
+本项目采用 [GNU General Public License v3.0](LICENSE) 许可证。
