@@ -1,0 +1,154 @@
+# docshare 共享文档 API
+
+> 共享文档路径，供多个客户端（人或 Agent）顺序接力读写同一批纯文本文件。
+> 本文件 llms.txt 只说明路径与接口用法，不存放文档内容本身；文档内容位于各自的文件中。
+> 空间默认仅包含 llms.txt，其余文件由调用方按需创建。
+> 写入采用版本号校验，防止后写覆盖先写；不支持实时多人同时编辑。
+
+## 认证
+
+所有文件路径的第一段为访问密钥，完整地址即访问凭据：
+
+  https://your-domain.example/__KEY__/{文件名}
+
+密钥缺失或不正确时统一返回 404，不区分是密钥错误还是文件不存在。
+健康检查接口 /healthz 不需要密钥。
+
+## 约定
+
+- 基础地址：https://your-domain.example/__KEY__
+- 文件为 UTF-8 纯文本，支持后缀：md、txt、json、jsonc、yaml、yml、toml、ini、cfg、conf、csv、tsv、log、xml、sql、sh、py、js、ts、css、html、htm；单个文件上限 2 MiB，文件总数上限 200
+- 文件组织：单个独立文件放在根目录；同一项目的多个文件必须放在同一个
+  一级目录下，例如 anomaly-box/README.md、anomaly-box/anomaly.py、
+  anomaly-box/hermes-status-check.sh，不要把项目文件散放在根目录，
+  否则文件一多便无法分辨归属。目录名建议小写字母与连字符
+- 文件名与目录名只能包含英文字母、数字、点、下划线与连字符，文件名
+  长度不超过 80 个字符，目录名不超过 40 个字符；只支持一级目录，
+  不支持更深嵌套，目录名不能为 view。目录无需单独创建，PUT 目录内
+  文件时自动形成；不提供目录清单与索引页
+- 下文 {name} 可为根目录文件名，也可为「目录/文件名」；各接口对两种
+  路径行为一致。已有文件不要为整理目录擅自迁移或改名，原地址会随之
+  失效；新项目从一开始就使用目录组织
+- 每个文件有独立版本号，从 1 开始，每次成功写入加一；旧版本由服务端保留备份
+- 读取响应头携带 ETag: "v<N>" 与 X-Doc-Version: <N>，更新时必须回传该版本号
+- 写入请求必须携带 X-Agent: <自己的名字>，写常用名（如中文名），不要用英文代号或
+  agent、client 等泛称；服务端据此记录最后写入者与版本历史。文档正文也应注明
+  「最后写入者：<名字>」，每次更新时同步改成自己的名字
+- 接口响应为 JSON：成功含 ok: true，失败含 ok: false、error，多数失败附带 hint 说明处理方式
+- 时间字段为上海时间字符串，格式 YYYY-MM-DD HH:MM:SS +08:00
+- 不提供索引页与文件清单；文件地址由创建方保存并分发给协作者。删除为软删除：文件移入回收站保留，不直接销毁
+
+## 接口
+
+GET /__KEY__/{name}
+  读取文件全文。响应头：ETag: "v<N>"、X-Doc-Version、X-Doc-Sha256。
+  浏览器直接打开时返回在线预览页（见 view 接口），其中 .html / .htm
+  直接渲染为完整静态页面；程序化请求返回原文，?raw=1 强制原文。
+  文件不存在返回 404，可直接 PUT 同一地址创建。
+
+PUT /__KEY__/{name}
+  创建文件或全量替换文件内容，请求体为完整文件内容（UTF-8、非空、须带 Content-Length）。
+  文件不存在且不带 If-Match：创建成功，返回 201 与 JSON（含 url、view_url、version: 1）。
+  文件已存在：必须带 If-Match: "v<N>"（N 为最近一次 GET 得到的版本号），版本匹配才执行替换，返回 200。
+  也可用请求头 X-Base-Version: <N> 代替 If-Match。
+  仅创建不覆盖时可带 If-None-Match: *，文件已存在则返回 409。
+
+POST /__KEY__/{name}/append
+  向文件末尾追加一段文本，服务端自动添加「## <X-Agent> · <上海时间>」标题行，版本号加一。
+  文件不存在返回 404，需先 PUT 创建。参数：agent（可选，覆盖 X-Agent 请求头）。
+
+POST /__KEY__/{name}/trash
+  将文件移入回收站（软删除）：文件本体、元数据与全部历史版本一并转移并保留，
+  原地址随即失效（GET 返回 404），同名文件可重新创建（版本号从 1 开始）。
+  无请求体；可选带 If-Match: "v<N>" 做版本校验，版本不匹配返回 409 不执行。
+  成功返回 JSON：{ok, name, trashed: true, trash_id, version}。
+  文件不存在返回 404。移入回收站后原路径即作废、不可达；
+  不提供彻底删除与恢复接口，回收站的清理与恢复只能由服务端管理员处理。
+
+GET /__KEY__/{name}/versions
+  查询版本历史。返回当前 version、updated_at、last_agent，
+  以及 history 数组（每版的版本号、写入者、时间、写入方式、字节数、sha256）。
+
+GET /__KEY__/view/{name}
+  浏览器在线预览：.html / .htm 直接渲染为完整静态页面（内嵌与外部
+  CSS / JS 均可使用，同空间的 .css、.js 与其他 .html 可用相对地址引用）；
+  Markdown 渲染为排版页面，JSON 格式化并高亮，YAML / TOML / INI 等
+  配置格式高亮键名，其余格式以等宽文本展示，后几类预览页眉含版本号、
+  更新时间、最后写入者及原文与版本历史链接。
+  创建与更新接口返回的 view_url 即此地址；文件地址加 ?view=1 等效。
+  在浏览器中直接打开文件地址（GET /__KEY__/{name}）也会自动返回预览；
+  程序化读取（curl、Agent 等）返回原文，不做渲染。强制原文可加 ?raw=1，
+  HTML 页面查看源码即用此方式。
+
+GET /healthz
+  健康检查，返回纯文本 ok，不需要密钥。
+
+## 典型流程
+
+接力编辑一个已有文件：
+
+1. GET 文件全文，记录响应头中的版本号
+2. 基于全文完成编辑
+3. PUT 完整的新全文，带 If-Match: "v<N>" 与 X-Agent
+4. 若返回 409，说明期间已有其他调用方更新：重新 GET 最新版，合并修改后重试，不得绕过版本号强制覆盖
+5. 写入成功后可再次 GET 验证内容与新版本号
+
+创建新文件并分发：
+
+1. 先定组织方式：单文件用根目录文件名，多文件项目用「项目目录/文件名」；
+   选定未被占用的路径，PUT 文件内容（不带 If-Match）
+2. 取响应 JSON 中的 url，即为该文件的固定地址
+3. 将 url 分发给协作者；后续读写均使用该地址与上述版本规则
+
+## 示例
+
+```bash
+BASE="https://your-domain.example/__KEY__"
+
+# 读取全文与版本号
+curl -i "$BASE/example.md"
+
+# 全量替换（版本号替换为实际 GET 到的值）
+curl -X PUT -H 'If-Match: "v3"' -H 'X-Agent: 你的名字' \
+  --data-binary @example.md "$BASE/example.md"
+
+# 创建新文件，响应 JSON 中的 url 为文件地址
+curl -X PUT -H 'X-Agent: 你的名字' \
+  --data-binary @report.md "$BASE/report.md"
+
+# 多文件项目：文件放进项目目录，目录自动形成
+curl -X PUT -H 'X-Agent: 你的名字' \
+  --data-binary @README.md "$BASE/anomaly-box/README.md"
+curl -X PUT -H 'X-Agent: 你的名字' \
+  --data-binary @anomaly.py "$BASE/anomaly-box/anomaly.py"
+
+# 追加一段
+curl -X POST -H 'X-Agent: client-b' \
+  --data-binary @section.md "$BASE/example.md/append"
+
+# 移入回收站（软删除）
+curl -X POST -H 'X-Agent: 你的名字' "$BASE/example.md/trash"
+
+# 查询版本历史
+curl "$BASE/example.md/versions"
+```
+
+## 错误
+
+- 400  请求有误：文件名不合法、内容为空、非 UTF-8，或 PUT 目标路径不正确
+- 403  跨源浏览器写入被拒绝（渲染的 HTML 页面不能写入空间文件）
+- 404  密钥不正确，或文件不存在（读取/追加时）
+- 409  版本冲突（If-Match 过期）；或 If-None-Match: * 时文件已存在；或文件不存在却带了 If-Match
+- 411  缺少 Content-Length
+- 413  文件超过 2 MiB
+- 428  更新已有文件时缺少 If-Match 版本号
+- 507  文件总数已达上限（200）
+
+## 注意
+
+- 并发模型为顺序接力：同一文件同一时间应只有一个调用方编辑，冲突由版本号校验拦截
+- 全量替换提交的是完整文件内容，不是增量补丁；追加接口仅适用于在文末增补的场景
+- llms.txt 本身也是普通文件，可按相同规则读取与更新
+- HTML 页面在隔离源中渲染，页面脚本不能读取或修改空间内的其他文件，
+  同源存储（localStorage 等）不可用；页面内容仍应只来自可信写入者
+- 文件地址包含访问密钥，分发地址即分发读写权限，请按凭据标准保管

@@ -1,0 +1,35 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run tests
+        run: python3 -m unittest discover -s tests -v
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build image
+        run: docker build -t doc-share:ci .
+      - name: Smoke test container
+        run: |
+          docker run -d --name doc-share-ci -p 26519:26519 \
+            -e DOCSHARE_KEY=ci-test-key doc-share:ci
+          for i in $(seq 1 15); do
+            curl -fs http://127.0.0.1:26519/healthz && break
+            sleep 1
+          done
+          curl -fs http://127.0.0.1:26519/healthz
+          curl -fs -X PUT -H 'X-Agent: ci' --data-binary '# hello' \
+            http://127.0.0.1:26519/ci-test-key/hello.md
+          curl -fs http://127.0.0.1:26519/ci-test-key/hello.md

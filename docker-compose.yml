@@ -1,0 +1,19 @@
+services:
+  doc-share:
+    build: .
+    image: doc-share:latest
+    container_name: doc-share
+    restart: unless-stopped
+    ports:
+      - "26519:26519"
+    environment:
+      # Required. The key is the first path segment of every file URL
+      # and the only access gate; treat file URLs as credentials.
+      DOCSHARE_KEY: "${DOCSHARE_KEY:?set DOCSHARE_KEY in .env or the environment}"
+      DOCSHARE_PORT: "26519"
+      DOCSHARE_DATA: /data
+    volumes:
+      - doc-share-data:/data
+
+volumes:
+  doc-share-data:
