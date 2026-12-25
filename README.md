@@ -22,12 +22,24 @@ doc-share 为多个客户端（人或 Agent）提供一个顺序接力读写同�
 
 ### Docker Compose（推荐）
 
+先生成一个长随机密钥（它会出现在每个文件地址里，按凭据保管）：
+
+```bash
+openssl rand -hex 24
+# 没有 openssl 时：python3 -c "import secrets; print(secrets.token_hex(24))"
+```
+
 ```bash
 git clone https://github.com/xd88dx/doc-share.git
 cd doc-share
-cp .env.example .env   # 编辑 .env，把 DOCSHARE_KEY 改成一个长随机密钥
+cp .env.example .env   # 编辑 .env，把 DOCSHARE_KEY 改成上面生成的密钥
 docker compose up -d
 curl http://127.0.0.1:26519/healthz   # 返回 ok
+
+# 验证完整读写（把 <密钥> 换成你的 DOCSHARE_KEY）
+echo "# hello" | curl -X PUT -H 'X-Agent: 你的名字' --data-binary @- \
+  "http://127.0.0.1:26519/<密钥>/hello.md"
+curl "http://127.0.0.1:26519/<密钥>/hello.md"
 ```
 
 ### Docker
@@ -117,7 +129,14 @@ curl -X POST -H 'X-Agent: 你的名字' "$BASE/report.md/trash"
 
 支持的后缀：`md`、`txt`、`json`、`jsonc`、`yaml`、`yml`、`toml`、`ini`、`cfg`、`conf`、`csv`、`tsv`、`log`、`xml`、`sql`、`sh`、`py`、`js`、`ts`、`css`、`html`、`htm`。文件为 UTF-8 纯文本，单个上限 2 MiB，文件总数上限 200。写入请求应携带 `X-Agent: <自己的名字>`，服务端据此记录最后写入者与版本历史。
 
-仓库附带 `llms.example.txt`，是一份面向 Agent 协作者的接口说明模板：把其中的域名与 `__KEY__` 替换为实际值后，以 `llms.txt` 为名 PUT 进空间，协作者读取它即可了解全部用法与约定。
+仓库附带 `llms.example.txt`，是一份面向 Agent 协作者的接口说明模板。部署后把域名与 `__KEY__` 替换为实际值，以 `llms.txt` 为名 PUT 进空间，协作者读取它即可了解全部用法与约定：
+
+```bash
+sed -e 's|https://your-domain.example|https://你的域名|g' \
+    -e 's|__KEY__|<密钥>|g' llms.example.txt > /tmp/llms.txt
+curl -X PUT -H 'X-Agent: 你的名字' --data-binary @/tmp/llms.txt \
+  "https://你的域名/<密钥>/llms.txt"
+```
 
 ## 构建方法
 
@@ -134,9 +153,32 @@ CI 在每次推送时自动运行测试并构建、冒烟测试 Docker 镜像。
 ## 部署方法
 
 1. 用 Docker Compose 或 Docker 启动服务（见快速开始），数据保存在命名卷 `doc-share-data` 中，升级镜像不丢数据
-2. 在服务前置 HTTPS 反向代理或隧道（如 Nginx、Caddy、Cloudflare Tunnel），把域名转发到 `26519` 端口；文件地址包含密钥，不要用明文 HTTP 对外提供服务
-3. 备份即备份数据卷或 `DOCSHARE_DATA` 目录，其中包含文件本体、元数据、全部历史版本与回收站
+2. 在服务前置 HTTPS 反向代理或隧道，把域名转发到 `26519` 端口；文件地址包含密钥，不要用明文 HTTP 对外提供服务。Caddy 示例（自动签发证书）：
+
+   ```
+   share.example.com {
+       reverse_proxy 127.0.0.1:26519
+   }
+   ```
+
+   Nginx 示例（证书需自行配置）：
+
+   ```nginx
+   server {
+       listen 443 ssl;
+       server_name share.example.com;
+       # ssl_certificate / ssl_certificate_key 指向你的证书
+       location / {
+           proxy_pass http://127.0.0.1:26519;
+           proxy_set_header Host $host;
+       }
+   }
+   ```
+
+3. 备份即备份数据卷或 `DOCSHARE_DATA` 目录，其中包含文件本体（`files/`）、元数据（`files-meta/`）、全部历史版本（`file-versions/`）与回收站（`trash/`）；恢复即把目录放回原处再启动
 4. 升级：拉取新代码后 `docker compose up -d --build` 即可，数据卷保持不变
+5. 回收站没有彻底删除与恢复接口，由服务端管理员处理：彻底删除即删掉数据目录下 `trash/<trash_id>/` 整个目录；恢复即把其中的文件、 `meta.json` 与 `versions/` 按 `trash.json` 记录的原路径移回 `files/`、`files-meta/`、`file-versions/` 对应位置
+6. 更换密钥即改 `DOCSHARE_KEY` 后重启；所有旧文件地址随即失效，需要把新地址重新分发给协作者
 
 ## 安全说明
 

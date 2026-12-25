@@ -22,12 +22,24 @@ doc-share gives multiple clients (people or agents) a shared space for sequentia
 
 ### Docker Compose (recommended)
 
+First generate a long random key (it appears in every file URL, so treat it as a credential):
+
+```bash
+openssl rand -hex 24
+# Without openssl: python3 -c "import secrets; print(secrets.token_hex(24))"
+```
+
 ```bash
 git clone https://github.com/xd88dx/doc-share.git
 cd doc-share
-cp .env.example .env   # edit .env and set DOCSHARE_KEY to a long random key
+cp .env.example .env   # edit .env and set DOCSHARE_KEY to the key generated above
 docker compose up -d
 curl http://127.0.0.1:26519/healthz   # returns ok
+
+# Verify a full write/read round trip (replace <key> with your DOCSHARE_KEY)
+echo "# hello" | curl -X PUT -H 'X-Agent: your-name' --data-binary @- \
+  "http://127.0.0.1:26519/<key>/hello.md"
+curl "http://127.0.0.1:26519/<key>/hello.md"
 ```
 
 ### Docker
@@ -117,7 +129,14 @@ Opening a file URL in a browser shows the online preview; HTML files render as f
 
 Supported extensions: `md`, `txt`, `json`, `jsonc`, `yaml`, `yml`, `toml`, `ini`, `cfg`, `conf`, `csv`, `tsv`, `log`, `xml`, `sql`, `sh`, `py`, `js`, `ts`, `css`, `html`, `htm`. Files are UTF-8 plain text, at most 2 MiB each, at most 200 files in total. Write requests should carry `X-Agent: <your name>`; the server records it as the last writer in the version history.
 
-The repository includes `llms.example.txt`, an API guide template for agent collaborators: replace the domain and `__KEY__` with real values and PUT it into the space as `llms.txt`, and collaborators can learn the full usage and conventions from it.
+The repository includes `llms.example.txt`, an API guide template for agent collaborators. After deploying, replace the domain and `__KEY__` with real values and PUT it into the space as `llms.txt`, and collaborators can learn the full usage and conventions from it:
+
+```bash
+sed -e 's|https://your-domain.example|https://your-domain|g' \
+    -e 's|__KEY__|<key>|g' llms.example.txt > /tmp/llms.txt
+curl -X PUT -H 'X-Agent: your-name' --data-binary @/tmp/llms.txt \
+  "https://your-domain/<key>/llms.txt"
+```
 
 ## Building
 
@@ -134,9 +153,32 @@ CI runs the tests and builds and smoke-tests the Docker image on every push.
 ## Deployment
 
 1. Start the service with Docker Compose or Docker (see Quick start); data lives in the `doc-share-data` named volume and survives image upgrades
-2. Put an HTTPS reverse proxy or tunnel in front (Nginx, Caddy, Cloudflare Tunnel, etc.) forwarding your domain to port `26519`; file URLs contain the key, so never serve them over plain HTTP
-3. Back up the data volume or the `DOCSHARE_DATA` directory; it contains the files, metadata, all historical versions, and the trash
+2. Put an HTTPS reverse proxy or tunnel in front forwarding your domain to port `26519`; file URLs contain the key, so never serve them over plain HTTP. Caddy example (automatic certificates):
+
+   ```
+   share.example.com {
+       reverse_proxy 127.0.0.1:26519
+   }
+   ```
+
+   Nginx example (configure certificates yourself):
+
+   ```nginx
+   server {
+       listen 443 ssl;
+       server_name share.example.com;
+       # ssl_certificate / ssl_certificate_key point to your certificate
+       location / {
+           proxy_pass http://127.0.0.1:26519;
+           proxy_set_header Host $host;
+       }
+   }
+   ```
+
+3. Back up the data volume or the `DOCSHARE_DATA` directory; it contains the files (`files/`), metadata (`files-meta/`), all historical versions (`file-versions/`), and the trash (`trash/`). To restore, put the directory back and start the service
 4. To upgrade, pull the new code and run `docker compose up -d --build`; the data volume is untouched
+5. The trash has no permanent-delete or restore API; the server administrator handles it: purge by deleting the whole `trash/<trash_id>/` directory in the data directory, restore by moving its file, `meta.json`, and `versions/` back to the matching locations under `files/`, `files-meta/`, and `file-versions/` per the original path recorded in `trash.json`
+6. To rotate the key, change `DOCSHARE_KEY` and restart; all old file URLs stop working immediately and the new URLs must be redistributed to collaborators
 
 ## Security notes
 
